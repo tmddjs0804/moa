@@ -91,6 +91,11 @@ h1{font-size:24px;margin:0}
 .auth-note{font-size:12px;color:#777;line-height:1.6;margin-top:12px}
 .google-btn{width:100%;display:flex;align-items:center;justify-content:center;gap:10px;padding:12px;border:1px solid #ddd;border-radius:10px;background:#fff;color:#333;font-weight:700}
 .google-g{font-weight:900;font-size:18px;color:#4285f4}
+.modal-sub{color:#858595;font-size:13px;line-height:1.5;margin:7px 0 16px}
+.image-preview{width:100%;max-height:260px;object-fit:cover;border-radius:12px;background:#f4f3fa;margin-top:9px;display:none}
+.modal-footer{display:flex;gap:8px;margin-top:16px}.modal-footer button{flex:1}
+.profile-edit-avatar{width:76px;height:76px;border-radius:50%;object-fit:cover;background:#eeeaff;display:block;margin:0 auto 12px}
+
 @media(max-width:850px){.product-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:650px){
  .topin{padding:0 12px;gap:10px}.topsearch{display:none}.actions .btn{padding:9px;font-size:12px}
@@ -242,6 +247,32 @@ h1{font-size:24px;margin:0}
   <h2>나눔 요청하기</h2><p class="muted">상품을 올린 사람에게 전달할 내용을 적어주세요.</p>
   <div class="field"><label>요청 메시지</label><textarea id="requestMessage" maxlength="500"></textarea></div>
   <button class="btn" style="width:100%" onclick="sendRequest()">요청 보내기</button><div class="muted" id="requestStatus"></div>
+ </div>
+</div>
+<!-- MOA 자체 게시물 작성/수정 창 -->
+<div id="postModal" class="modalback hidden">
+ <div class="modal">
+  <button class="close" onclick="closeModal('postModal')">×</button>
+  <h2 id="postModalTitle">새 게시물</h2>
+  <p class="modal-sub">MOA 사람들과 나누고 싶은 이야기를 작성해 봐.</p>
+  <div class="field"><label>내용</label><textarea id="postContent" maxlength="3000" placeholder="오늘 나누고 싶은 이야기를 적어줘..."></textarea></div>
+  <div class="field"><label>사진 첨부 (선택)</label><input id="postImage" type="file" accept="image/*" onchange="previewImage(this,'postPreview')"><img id="postPreview" class="image-preview" alt="게시물 사진 미리보기"></div>
+  <div class="modal-footer"><button class="btn gray" onclick="closeModal('postModal')">취소</button><button class="btn" id="postSaveBtn" onclick="savePost()">게시하기</button></div>
+  <div class="muted" id="postStatus"></div>
+ </div>
+</div>
+<!-- MOA 자체 프로필 편집 창 -->
+<div id="profileEditModal" class="modalback hidden">
+ <div class="modal">
+  <button class="close" onclick="closeModal('profileEditModal')">×</button>
+  <h2>프로필 편집</h2>
+  <p class="modal-sub">다른 사람에게 보여줄 내 프로필을 꾸며봐.</p>
+  <img id="profilePreview" class="profile-edit-avatar" alt="프로필 사진 미리보기">
+  <div class="field"><label>프로필 사진</label><input id="profileImage" type="file" accept="image/*" onchange="previewImage(this,'profilePreview')"></div>
+  <div class="field"><label>닉네임</label><input id="profileName" maxlength="30" placeholder="닉네임"></div>
+  <div class="field"><label>자기소개</label><textarea id="profileBio" maxlength="500" placeholder="나를 소개해 봐."></textarea></div>
+  <div class="modal-footer"><button class="btn gray" onclick="closeModal('profileEditModal')">취소</button><button class="btn" id="profileSaveBtn" onclick="saveProfile()">저장하기</button></div>
+  <div class="muted" id="profileEditStatus"></div>
  </div>
 </div>
 <div class="toast" id="toast"></div>
@@ -637,35 +668,86 @@ async function deleteItem(id){
  closeModal('detailModal');toast('상품을 삭제했어요.');loadShop();
 }
 
-/* 피드 */
-async function newPost(){
+/* 피드: 브라우저 기본 prompt 대신 MOA 편집 창 사용 */
+let editingPostId=null;
+let editingPostImageUrl=null;
+function previewImage(input,targetId){
+ const file=input.files?.[0],img=document.getElementById(targetId);
+ if(!file){if(targetId==='postPreview'&&!editingPostImageUrl){img.removeAttribute('src');img.style.display='none'}return}
+ if(!file.type.startsWith('image/')){toast('이미지 파일만 선택할 수 있어요.');input.value='';return}
+ if(file.size>5*1024*1024){toast('사진은 5MB 이하로 선택해 주세요.');input.value='';return}
+ img.src=URL.createObjectURL(file);img.style.display='block';
+}
+function newPost(){
  if(!user){openAuth();return}
- const content=prompt('나누고 싶은 이야기를 적어주세요.');
- if(!content?.trim())return;
- const {error}=await db.from('posts').insert({user_id:user.id,content:content.trim()});
- if(error)toast(error.message);else{toast('게시물을 올렸어요.');loadFeed()}
+ editingPostId=null;editingPostImageUrl=null;
+ document.getElementById('postModalTitle').textContent='새 게시물';
+ document.getElementById('postContent').value='';document.getElementById('postImage').value='';
+ document.getElementById('postPreview').removeAttribute('src');document.getElementById('postPreview').style.display='none';
+ document.getElementById('postSaveBtn').textContent='게시하기';document.getElementById('postStatus').textContent='';
+ document.getElementById('postModal').classList.remove('hidden');
+}
+async function savePost(){
+ if(!user){openAuth();return}
+ const content=document.getElementById('postContent').value.trim();
+ const file=document.getElementById('postImage').files[0];
+ const out=document.getElementById('postStatus');
+ if(!content&&!file){out.textContent='내용이나 사진을 추가해 주세요.';return}
+ out.textContent='저장 중...';document.getElementById('postSaveBtn').disabled=true;
+ try{
+  let image_url=editingPostImageUrl;
+  if(file)image_url=await uploadMoaImage(file,'posts');
+  const payload={user_id:user.id,content,image_url};
+  let result;
+  if(editingPostId)result=await db.from('posts').update({content,image_url}).eq('id',editingPostId).eq('user_id',user.id);
+  else result=await db.from('posts').insert(payload);
+  if(result.error)throw result.error;
+  closeModal('postModal');toast(editingPostId?'게시물을 수정했어요.':'게시물을 올렸어요.');await loadFeed();
+ }catch(e){out.textContent='저장 실패: '+e.message}
+ finally{document.getElementById('postSaveBtn').disabled=false}
+}
+async function uploadMoaImage(file,folder){
+ if(!file.type.startsWith('image/'))throw new Error('이미지 파일만 올릴 수 있어요.');
+ if(file.size>5*1024*1024)throw new Error('사진은 5MB 이하로 선택해 주세요.');
+ const ext=(file.name.split('.').pop()||'jpg').replace(/[^a-z0-9]/gi,'')||'jpg';
+ const path=folder+'/'+user.id+'/'+Date.now()+'-'+Math.random().toString(36).slice(2)+'.'+ext;
+ const {error}=await db.storage.from('moa-media').upload(path,file,{contentType:file.type,upsert:false});
+ if(error)throw error;
+ return db.storage.from('moa-media').getPublicUrl(path).data.publicUrl;
 }
 async function loadFeed(){
- const el=document.getElementById('feed');
+ const el=document.getElementById('feed');if(!el)return;
+ el.innerHTML='<div class="empty">피드를 불러오는 중...</div>';
  const {data,error}=await db.from('posts').select('*').order('created_at',{ascending:false}).limit(50);
  if(error){el.innerHTML='<div class="empty">'+esc(error.message)+'</div>';return}
- if(!data?.length){el.innerHTML='<div class="empty">아직 게시물이 없어요.</div>';return}
- el.innerHTML=data.map(x=>`<article class="post">
-  <div class="posttop"><div class="avatar">🙂</div><span>${x.user_id===user?.id?'내 게시물':'MOA 회원'}</span></div>
-  <div class="postbody">${esc(x.content)}</div><div class="muted">${new Date(x.created_at).toLocaleString('ko-KR')}</div>
-  ${x.user_id===user?.id?`<div class="post-actions"><button onclick="editPost('${x.id}',${JSON.stringify(x.content).replace(/</g,'\\u003c')})">수정</button><button onclick="deletePost('${x.id}')">삭제</button></div>`:''}
- </article>`).join('');
+ if(!data?.length){el.innerHTML='<div class="empty">아직 게시물이 없어요.<br>첫 게시물을 올려보세요!</div>';return}
+ const ids=[...new Set(data.map(x=>x.user_id))];
+ const {data:profiles}=await db.from('creators').select('user_id,display_name,avatar_url').in('user_id',ids);
+ const profileMap=Object.fromEntries((profiles||[]).map(x=>[x.user_id,x]));
+ el.innerHTML=data.map(x=>{const pr=profileMap[x.user_id]||{};return `<article class="post">
+  <div class="posttop"><div class="avatar">${pr.avatar_url?`<img src="${esc(pr.avatar_url)}" alt="">`:'🙂'}</div><span onclick="viewProfile('${x.user_id}')" style="cursor:pointer">${esc(pr.display_name||(x.user_id===user?.id?'내 게시물':'MOA 회원'))}</span></div>
+  ${x.content?`<div class="postbody">${esc(x.content)}</div>`:''}
+  ${x.image_url?`<img src="${esc(x.image_url)}" alt="게시물 사진" style="width:100%;max-height:480px;object-fit:contain;border-radius:12px;background:#f7f7fb">`:''}
+  <div class="muted" style="margin-top:10px">${x.created_at?new Date(x.created_at).toLocaleString('ko-KR'):''}</div>
+  ${x.user_id===user?.id?`<div class="post-actions"><button onclick="editPost('${x.id}')">수정</button><button onclick="deletePost('${x.id}')">삭제</button></div>`:''}
+ </article>`}).join('');
 }
-async function editPost(id,old){
- const value=prompt('게시물 수정',old);
- if(value===null||!value.trim())return;
- const {error}=await db.from('posts').update({content:value.trim()}).eq('id',id).eq('user_id',user.id);
- if(error)toast(error.message);else loadFeed();
+async function editPost(id){
+ if(!user)return;
+ const {data,error}=await db.from('posts').select('*').eq('id',id).eq('user_id',user.id).maybeSingle();
+ if(error||!data){toast(error?.message||'게시물을 찾을 수 없어요.');return}
+ editingPostId=id;editingPostImageUrl=data.image_url||null;
+ document.getElementById('postModalTitle').textContent='게시물 수정';
+ document.getElementById('postContent').value=data.content||'';document.getElementById('postImage').value='';
+ const img=document.getElementById('postPreview');
+ if(data.image_url){img.src=data.image_url;img.style.display='block'}else{img.removeAttribute('src');img.style.display='none'}
+ document.getElementById('postSaveBtn').textContent='수정 완료';document.getElementById('postStatus').textContent='';
+ document.getElementById('postModal').classList.remove('hidden');
 }
 async function deletePost(id){
- if(!confirm('게시물을 삭제할까요?'))return;
+ if(!user||!window.confirm('게시물을 삭제할까요?'))return;
  const {error}=await db.from('posts').delete().eq('id',id).eq('user_id',user.id);
- if(error)toast(error.message);else loadFeed();
+ if(error)toast(error.message);else{toast('게시물을 삭제했어요.');loadFeed()}
 }
 
 /* 크리에이터 */
@@ -688,7 +770,7 @@ async function saveService(){
  toast(error?error.message:'서비스를 등록했어요.');
 }
 
-/* 프로필 */
+/* 프로필: MOA 자체 편집 창 */
 async function loadProfile(){
  const el=document.getElementById('myProfile');
  if(!user){el.innerHTML='<div class="empty">로그인하면 프로필을 볼 수 있어요.</div>';return}
@@ -696,32 +778,54 @@ async function loadProfile(){
  if(error){el.innerHTML='<div class="empty">'+esc(error.message)+'</div>';return}
  profileCache=data||{};
  el.innerHTML=`<div class="profile-cover" ${data?.cover_url?`style="background-image:url('${esc(data.cover_url)}')"`:''}></div>
-  <div class="profile-head"><div class="profile-avatar">${data?.avatar_url?`<img src="${esc(data.avatar_url)}">`:'🙂'}</div>
+  <div class="profile-head"><div class="profile-avatar">${data?.avatar_url?`<img src="${esc(data.avatar_url)}" alt="프로필 사진">`:'🙂'}</div>
   <div><h2>${esc(data?.display_name||'MOA 회원')}</h2><div class="muted">@${esc(data?.username||'member')}</div></div></div>
   <div class="profile-actions"><button class="btn" onclick="editProfile()">프로필 편집</button><button class="btn light" onclick="shareProfile()">프로필 공유</button></div>
   <p>${esc(data?.status||'')}</p><p>${esc(data?.bio||'자기소개를 입력해 보세요.')}</p>
   ${(data?.interests||[]).map(x=>`<span class="profile-chip">${esc(x)}</span>`).join('')}`;
 }
-async function editProfile(){
- if(!user)return;
+function editProfile(){
+ if(!user){openAuth();return}
  const d=profileCache||{};
- const display_name=prompt('닉네임',d.display_name||'');
- if(display_name===null)return;
- const bio=prompt('자기소개',d.bio||'');
- if(bio===null)return;
- const {error}=await db.from('creators').upsert({user_id:user.id,display_name,bio},{onConflict:'user_id'});
- if(error)toast(error.message);else{toast('프로필을 저장했어요.');loadProfile()}
+ document.getElementById('profileName').value=d.display_name||'';
+ document.getElementById('profileBio').value=d.bio||'';
+ document.getElementById('profileImage').value='';
+ const img=document.getElementById('profilePreview');
+ if(d.avatar_url){img.src=d.avatar_url;img.style.display='block'}else{img.removeAttribute('src');img.style.display='none'}
+ document.getElementById('profileEditStatus').textContent='';
+ document.getElementById('profileEditModal').classList.remove('hidden');
+}
+async function saveProfile(){
+ if(!user){openAuth();return}
+ const display_name=document.getElementById('profileName').value.trim();
+ const bio=document.getElementById('profileBio').value.trim();
+ const file=document.getElementById('profileImage').files[0];
+ const out=document.getElementById('profileEditStatus');
+ if(!display_name){out.textContent='닉네임을 입력해 주세요.';return}
+ out.textContent='저장 중...';document.getElementById('profileSaveBtn').disabled=true;
+ try{
+  let avatar_url=profileCache?.avatar_url||null;
+  if(file)avatar_url=await uploadMoaImage(file,'avatars');
+  const payload={user_id:user.id,display_name,bio,avatar_url};
+  const {error}=await db.from('creators').upsert(payload,{onConflict:'user_id'});
+  if(error)throw error;
+  profileCache={...(profileCache||{}),...payload};
+  closeModal('profileEditModal');toast('프로필을 저장했어요.');await loadProfile();
+ }catch(e){out.textContent='저장 실패: '+e.message}
+ finally{document.getElementById('profileSaveBtn').disabled=false}
 }
 function shareProfile(){
  const url=location.origin+location.pathname+'?profile='+user.id;
- if(navigator.clipboard?.writeText)navigator.clipboard.writeText(url).then(()=>toast('주소를 복사했어요.')).catch(()=>prompt('주소를 복사하세요.',url));
- else prompt('주소를 복사하세요.',url);
+ if(navigator.clipboard?.writeText)navigator.clipboard.writeText(url).then(()=>toast('주소를 복사했어요.')).catch(()=>toast('주소 복사에 실패했어요.'));
+ else toast('이 브라우저에서는 주소 자동 복사를 지원하지 않아요.');
 }
 async function viewProfile(id){
  if(id===user?.id){page('profile');return}
- const {data}=await db.from('creators').select('display_name,bio,username').eq('user_id',id).maybeSingle();
- if(!data){toast('프로필을 찾을 수 없어요.');return}
- alert((data.display_name||'MOA 회원')+'\\n@'+(data.username||'member')+'\\n\\n'+(data.bio||'소개 없음'));
+ const {data,error}=await db.from('creators').select('display_name,bio,username,avatar_url').eq('user_id',id).maybeSingle();
+ if(error||!data){toast('프로필을 찾을 수 없어요.');return}
+ const modal=document.getElementById('detailModal');
+ document.getElementById('detailContent').innerHTML=`<div style="text-align:center">${data.avatar_url?`<img src="${esc(data.avatar_url)}" style="width:90px;height:90px;border-radius:50%;object-fit:cover">`:'<div class="profile-avatar" style="margin:auto">🙂</div>'}<h2>${esc(data.display_name||'MOA 회원')}</h2><div class="muted">@${esc(data.username||'member')}</div><p style="white-space:pre-wrap;line-height:1.7">${esc(data.bio||'소개 없음')}</p></div>`;
+ modal.classList.remove('hidden');
 }
 
 /* 시작 */
